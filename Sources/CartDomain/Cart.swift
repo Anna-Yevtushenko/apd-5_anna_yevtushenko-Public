@@ -17,10 +17,55 @@ public struct CartLine: Equatable {
 public struct Cart {
     public private(set) var lines: [CartLine] = []
     public init() {}
-    public mutating func add(_ product: Product) throws { }
-    public mutating func remove(id: String) throws { }
-    public func subtotalCents() throws -> Int { 0 }
+    public mutating func add(_ product: Product) throws {
+        guard !product.id.isEmpty, !product.name.isEmpty, product.priceCents >= 0 else {
+            throw CartError.invalidProduct
+        }
+
+        if let index = lines.firstIndex(where: { $0.product.id == product.id }) {
+            guard lines[index].product == product else {
+                throw CartError.invalidProduct
+            }
+            let (quantity, overflow) = lines[index].quantity.addingReportingOverflow(1)
+            guard !overflow else { throw CartError.overflow }
+            lines[index] = CartLine(product: product, quantity: quantity)
+        } else {
+            lines.append(CartLine(product: product, quantity: 1))
+        }
+    }
+
+    public mutating func remove(id: String) throws {
+        guard let index = lines.firstIndex(where: { $0.product.id == id }) else {
+            throw CartError.unknownProduct
+        }
+
+        let line = lines[index]
+        if line.quantity == 1 {
+            lines.remove(at: index)
+        } else {
+            lines[index] = CartLine(product: line.product, quantity: line.quantity - 1)
+        }
+    }
+
+    public func subtotalCents() throws -> Int {
+        var subtotal = 0
+        for line in lines {
+            let (lineTotal, multiplicationOverflow) = line.product.priceCents.multipliedReportingOverflow(by: line.quantity)
+            guard !multiplicationOverflow else { throw CartError.overflow }
+            let (nextSubtotal, additionOverflow) = subtotal.addingReportingOverflow(lineTotal)
+            guard !additionOverflow else { throw CartError.overflow }
+            subtotal = nextSubtotal
+        }
+        return subtotal
+    }
 }
 public protocol DiscountStrategy { func discountCents(for subtotalCents: Int) -> Int }
 public enum CheckoutError: Error, Equatable { case invalidDiscount }
-public func checkoutTotal(cart: Cart, strategy: any DiscountStrategy) throws -> Int { 0 }
+public func checkoutTotal(cart: Cart, strategy: any DiscountStrategy) throws -> Int {
+    let subtotal = try cart.subtotalCents()
+    let discount = strategy.discountCents(for: subtotal)
+    guard discount >= 0, discount <= subtotal else {
+        throw CheckoutError.invalidDiscount
+    }
+    return subtotal - discount
+}
